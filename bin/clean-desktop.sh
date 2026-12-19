@@ -118,7 +118,12 @@ books_libs_active() { # the library folders to search, one per line: each one in
   while IFS= read -r lib; do
     { [ -n "$lib" ] && [ -d "$lib" ]; } || continue
     printf '%s\n' "$lib"
-    [ -n "$(find "$lib" -type f ! -name '.*' -print -quit 2>/dev/null)" ] && return 0
+    # A book is a .pdf, .epub or .ibooks (Books keeps an EPUB as a folder), or
+    # the hidden ".NAME.icloud" stub of one that iCloud evicted before macOS 14.
+    # Anything else, like a stray note or Books.plist, doesn't count.
+    [ -n "$(find "$lib" \( -iname '*.pdf' -o -iname '*.epub' -o -iname '*.ibooks' \
+      -o -iname '.*.pdf.icloud' -o -iname '.*.epub.icloud' -o -iname '.*.ibooks.icloud' \) \
+      -print -quit 2>/dev/null)" ] && return 0
   done <<< "$BOOKS_LIBS"
   return 0
 }

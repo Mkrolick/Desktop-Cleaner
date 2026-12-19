@@ -313,6 +313,34 @@ check "no shell errors" no_shell_errors
 check "container not searched: handed over" grep -qxF "$CASE/dest/Books/a-book.pdf" "$CASE/calls"
 check "report: added" grep -qF "added: a-book.pdf" "$CASE/out"
 
+# --- a stray non-book file doesn't make the iCloud folder the library --------
+new_case icloud-stray
+mkdir -p "$CASE/icloud" "$CASE/container"
+printf 'note' > "$CASE/icloud/notes.txt"
+printf 'pdf book A' > "$CASE/src/a-book.pdf"
+printf 'pdf book A' > "$CASE/container/stored-copy.pdf"
+clean DESKTOP_CLEANER_BOOKS_LIBS="$CASE/icloud"$'\n'"$CASE/container"
+check "container searched: not handed over" [ ! -s "$CASE/calls" ]
+check "report: already there" grep -qF "already in Books, not added again: a-book.pdf" "$CASE/out"
+
+# --- an iCloud folder holding only evicted stubs (before macOS 14) or EPUB ---
+# folders is still the library, so the container is left alone
+for kind in stub epub; do
+  new_case "icloud-$kind-only"
+  mkdir -p "$CASE/icloud" "$CASE/container"
+  if [ "$kind" = stub ]; then
+    printf 'stub' > "$CASE/icloud/.someone-else.pdf.icloud"
+  else
+    mkdir -p "$CASE/icloud/Someone Else.epub/META-INF"
+    printf 'x' > "$CASE/icloud/Someone Else.epub/META-INF/container.xml"
+  fi
+  printf 'pdf book A' > "$CASE/src/a-book.pdf"
+  printf 'pdf book A' > "$CASE/container/stale-copy.pdf"
+  clean DESKTOP_CLEANER_BOOKS_LIBS="$CASE/icloud"$'\n'"$CASE/container" FAKE_BOOKS_LIB="$CASE/icloud"
+  check "container not searched: handed over" grep -qxF "$CASE/dest/Books/a-book.pdf" "$CASE/calls"
+  check "report: added" grep -qF "added: a-book.pdf" "$CASE/out"
+done
+
 # --- an empty iCloud folder: Books' container is the library -----------------
 new_case container-active
 mkdir -p "$CASE/icloud" "$CASE/container"
