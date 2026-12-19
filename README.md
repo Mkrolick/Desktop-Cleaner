@@ -3,7 +3,8 @@
 One double-click tidies your macOS Desktop: every loose file and folder is
 **moved** into `~/Documents/Filed/`, sorted into type-based subfolders. It
 runs silently in the background — no Terminal window opens — and posts a macOS
-notification (plus a log entry) when it's done.
+notification (plus a log entry) when it's done. Books are also added to Apple
+Books.
 
 **Claude does the thinking; the script does the moving.** Claude Code runs
 headless with **no file tools at all** — it only reads a list of item *names* and
@@ -105,7 +106,8 @@ Inside `~/Documents/Filed/`:
 |--------|----------|
 | `Screenshots/` | macOS screenshots (`Screenshot…`, `Screen Shot…`) |
 | `Images/` | jpg, png, gif, heic, webp, svg, … |
-| `PDFs/` | pdf |
+| `Books/` | e-books (epub, mobi, azw3, …) and PDFs that are whole books — also added to Apple Books |
+| `PDFs/` | every other pdf |
 | `Documents/` | doc, docx, txt, rtf, pages, md, … |
 | `Spreadsheets/` | xls, xlsx, csv, numbers, … |
 | `Presentations/` | ppt, pptx, key |
@@ -116,14 +118,46 @@ Inside `~/Documents/Filed/`:
 | `Folders/` | other directories |
 | `Misc/` | anything unrecognized |
 
+## Books and Apple Books
+
+Claude tells a book from other PDFs by its file name plus the page count and
+title Spotlight has for it, so `the-name-of-the-rose.pdf` (512 pages) goes to
+`Books/` while `HW3 solutions.pdf` (6 pages) stays in `PDFs/`. Papers, slides,
+reports, statements and chapter excerpts stay in `PDFs/`, and so does any PDF
+it isn't sure about. E-books always go to `Books/`.
+
+Everything filed under `Books/` that Apple Books can open (pdf, epub, ibooks)
+is then handed to Apple Books with `open -g -a Books`. Books imports its own
+copy, so the filed one stays where it is.
+
+- A PDF counts as **added** only once an identical copy shows up in Books'
+  library folder (on this Mac, or in iCloud Drive if Books syncs there). The
+  cleaner waits up to 90 seconds for that. A PDF that never shows up is
+  reported in the notification and in `.last-run.txt`, and it stays in
+  `Books/`.
+- A PDF that is **already in Books** (say you copied it back to the Desktop to
+  read) is filed but not added again. So is the second of two identical PDFs
+  in the same run. If iCloud has evicted Books' copy from this Mac (before
+  macOS 14, a hidden `.NAME.icloud` stub), a file with the same name and size
+  counts as a match, so nothing is downloaded just to compare it; any
+  identical file filed with it counts too, whatever it is called.
+- Books unpacks an EPUB when it imports it, so an EPUB can't be matched to its
+  copy. It is reported as **sent**, not added.
+- mobi, azw3, djvu and other formats Books can't open are only filed.
+
+To file books without adding them to Apple Books, run the script with
+`DESKTOP_CLEANER_BOOKS_IMPORT=0`.
+
 ## Safety
 
-- **Move-only** — the script never calls `rm`; nothing can be deleted.
+- **Move-only** — the script never calls `rm`; nothing can be deleted. (Apple
+  Books gets its own copy of a book; the filed one stays.)
 - **No overwrites** — collisions become `report 2.pdf`, `report 3.pdf`, … for
   files *and* folders (it never merges or nests onto an existing item).
 - **No self-move** — the app and all hidden files are left alone.
 - **Honest reporting** — counts come from the filesystem; a Claude error aborts
-  with nothing moved instead of faking a success.
+  with nothing moved instead of faking a success. A book counts as added to
+  Apple Books only once an identical copy is in its library.
 - **Audit trail** — every run appends to `~/Documents/Filed/.cleanup-log.txt`,
   and the full output of the latest run is saved to
   `~/Documents/Filed/.last-run.txt`.
@@ -137,6 +171,15 @@ Desktop"** for access on the first run — click **OK**. If it doesn't prompt an
 the notification says it's blocked, grant access manually in **System Settings ▸
 Privacy & Security ▸ Files & Folders** (or **Full Disk Access**) and enable
 **Clean Desktop**.
+
+The first time it files a book, macOS may also ask whether **"Clean Desktop"**
+can access files in iCloud Drive or data from other apps. That is the check of
+Apple Books' library, which lives in iCloud Drive when Books syncs and in Books'
+own container when it doesn't. Once the iCloud folder holds a book, the
+container isn't read at all. If you say no, books are still handed to Books,
+but the cleaner can't confirm they arrived and reports them as not confirmed.
+macOS doesn't ask again after a no; to allow it later, turn on **Clean
+Desktop** in **System Settings ▸ Privacy & Security ▸ Full Disk Access**.
 
 ## Customizing
 
@@ -158,10 +201,21 @@ Clean Desktop.app  (Desktop launcher, double-clickable, no window)
                         ├─ enumerate movable items (skip launcher + hidden)
                         ├─ no-op if Desktop already clean
                         ├─ claude -p  (NO tools) ── classify each name → bucket
-                        │      using prompt/sort-prompt.md
-                        └─ for each item: compute a free name, `mv -n` it,
-                               verify it moved, tally, log, summarize
+                        │      using prompt/sort-prompt.md (PDFs come with
+                        │      their page count and title from Spotlight)
+                        ├─ for each item: compute a free name, `mv -n` it,
+                        │      verify it moved, tally
+                        ├─ books: hand each one Books can open to Apple Books,
+                        │      wait for an identical copy in its library
+                        └─ log, summarize, notify
 ```
 
 Claude never touches the filesystem — it only maps names to bucket labels. All
 moving, collision-handling, counting, and success-checking happen in the shell.
+
+## Tests
+
+`./tests/test-books.sh` runs the cleaner on throwaway folders, with stand-ins
+for Claude and Apple Books and no notifications, and checks the Books bucket
+and the Apple Books hand-off. It never touches your Desktop, your files or
+Apple Books.
