@@ -17,10 +17,22 @@
 #                        actually move?), not from Claude's exit code, so an
 #                        auth/network error aborts cleanly with nothing moved.
 #
+# Books also go to Apple Books: a book filed under Books/ that Apple Books can
+# open (pdf, epub, ibooks) is handed to it with `open`. Books keeps its own copy,
+# so the filed one stays put. The same rule holds there: a PDF only counts as
+# added once an identical copy is in Books' library folder, and a PDF that is
+# already there is not handed over again.
+#
 # Config (overridable, used for testing):
-#   DESKTOP_CLEANER_SRC       source folder      (default: ~/Desktop)
-#   DESKTOP_CLEANER_DEST      destination folder (default: ~/Documents/Filed)
-#   DESKTOP_CLEANER_LAUNCHER  launcher filename to never move
+#   DESKTOP_CLEANER_SRC           source folder      (default: ~/Desktop)
+#   DESKTOP_CLEANER_DEST          destination folder (default: ~/Documents/Filed)
+#   DESKTOP_CLEANER_LAUNCHER      launcher filename to never move
+#   DESKTOP_CLEANER_BOOKS_IMPORT  0 = file books but don't add them to Apple Books
+#   DESKTOP_CLEANER_BOOKS_OPEN    program that hands one file to Apple Books
+#                                 (default: open -g -a Books)
+#   DESKTOP_CLEANER_BOOKS_LIBS    Apple Books library folders, one per line
+#   DESKTOP_CLEANER_BOOKS_WAIT    seconds to wait for Books to take the PDFs
+#                                 (default: 90)
 
 set -u
 
@@ -60,7 +72,18 @@ LOG="$DEST/.cleanup-log.txt"
 DEST_SHOW="${DEST#"$HOME"/}"
 
 # The only bucket names Claude may choose; anything else is treated as Misc.
-VALID_BUCKETS="Screenshots Images PDFs Documents Spreadsheets Presentations Archives Installers Audio Video Code Folders Misc"
+VALID_BUCKETS="Screenshots Images Books PDFs Documents Spreadsheets Presentations Archives Installers Audio Video Code Folders Misc"
+
+# Apple Books. Its library is a folder in iCloud Drive when Books syncs through
+# it (the default), or in its container on this Mac when it doesn't; one folder
+# per line. iCloud Drive comes first so a book that is there is found without
+# reading Books' container, which macOS guards separately.
+BOOKS_IMPORT="${DESKTOP_CLEANER_BOOKS_IMPORT:-1}"
+BOOKS_OPEN="${DESKTOP_CLEANER_BOOKS_OPEN:-}"
+BOOKS_WAIT="${DESKTOP_CLEANER_BOOKS_WAIT:-90}"
+case "$BOOKS_WAIT" in ''|*[!0-9]*) BOOKS_WAIT=90 ;; esac
+BOOKS_LIBS="${DESKTOP_CLEANER_BOOKS_LIBS:-$HOME/Library/Mobile Documents/iCloud~com~apple~iBooks/Documents
+$HOME/Library/Containers/com.apple.BKAgentService/Data/Documents/iBooks/Books}"
 
 notify() { # best-effort macOS notification (survives an auto-closed window)
   if command -v osascript >/dev/null 2>&1; then
@@ -69,6 +92,45 @@ notify() { # best-effort macOS notification (survives an auto-closed window)
     osascript -e 'on run argv' \
       -e 'display notification (item 1 of argv) with title "Desktop Cleaner"' \
       -e 'end run' "$1" >/dev/null 2>&1 || true
+  fi
+}
+
+pdf_hint() { # "   [pdf: 160 pages, title "…"]" from Spotlight; nothing if it has no data
+  command -v mdls >/dev/null 2>&1 || return 0
+  local pages title info=""
+  pages="$(mdls -raw -nullMarker '' -name kMDItemNumberOfPages "$1" 2>/dev/null | tr -cd '0-9')"
+  title="$(mdls -raw -nullMarker '' -name kMDItemTitle "$1" 2>/dev/null | tr '\n\t\r' '   ' | cut -c1-100)"
+  [ -n "$pages" ] && info="$pages pages"
+  [ -n "$title" ] && info="${info:+$info, }title \"$title\""
+  [ -n "$info" ] && printf '   [pdf: %s]' "$info"
+  return 0
+}
+
+books_lib_has() { # 0 if a byte-identical copy of $1 is in an Apple Books library
+  local size lib cand
+  size="$(stat -f %z "$1" 2>/dev/null)" || return 1
+  while IFS= read -r lib; do
+    { [ -n "$lib" ] && [ -d "$lib" ]; } || continue
+    while IFS= read -r -d '' cand; do
+      cmp -s "$1" "$cand" && return 0
+    done < <(find "$lib" -type f -size "${size}c" -print0 2>/dev/null)
+  done <<< "$BOOKS_LIBS"
+  return 1
+}
+
+books_lib_readable() { # 0 if at least one Apple Books library folder can be listed
+  local lib
+  while IFS= read -r lib; do
+    [ -n "$lib" ] && ls "$lib" >/dev/null 2>&1 && return 0
+  done <<< "$BOOKS_LIBS"
+  return 1
+}
+
+hand_to_books() { # give one file to Apple Books; it imports a copy
+  if [ -n "$BOOKS_OPEN" ]; then
+    "$BOOKS_OPEN" "$1" >/dev/null 2>&1
+  else
+    open -g -a Books "$1" >/dev/null 2>&1
   fi
 }
 
@@ -150,6 +212,11 @@ while [ "$i" -lt "$n" ]; do
   disp="$(printf '%s' "$raw" | tr '\n\t' '  ')"   # one line per item for display
   hint=""
   case "$raw" in
+    *.[Pp][Dd][Ff])
+      # Page count and title tell a book from a two-page handout.
+      if [ -f "$SRC/$raw" ] && [ ! -L "$SRC/$raw" ]; then
+        hint="$(pdf_hint "$SRC/$raw")"
+      fi ;;
     *.*) : ;;  # has an extension; let Claude classify by it
     *)
       if [ -f "$SRC/$raw" ]; then
@@ -227,6 +294,7 @@ done
 moved=0
 failed=0
 moved_buckets=""
+books_filed=()   # where each item filed under Books/ ended up
 i=0
 while [ "$i" -lt "$n" ]; do
   base="${names[$i]}"
@@ -251,11 +319,61 @@ while [ "$i" -lt "$n" ]; do
   if { [ ! -e "$src_path" ] && [ ! -L "$src_path" ]; } && { [ -e "$target" ] || [ -L "$target" ]; }; then
     moved=$((moved + 1))
     moved_buckets="$moved_buckets $bkt"
+    [ "$bkt" = "Books" ] && books_filed+=("$target")
   else
     failed=$((failed + 1))
   fi
   i=$((i + 1))
 done
+
+# --- hand filed books to Apple Books ------------------------------------------
+# Books imports a copy of each file, so nothing here can lose a book: the filed
+# copy stays in Books/ whatever happens. As with the moves, success is read from
+# the filesystem. A PDF counts as added once an identical copy is in Books'
+# library folder. EPUBs are unpacked on import, so they can't be matched to a
+# copy and are reported as sent. Formats Books can't open (mobi, azw3, djvu, …)
+# are only filed.
+books_added=()     # PDFs now in Apple Books
+books_had=()       # PDFs that were already there, so not handed over again
+books_sent=()      # EPUB/iBooks files handed over (can't be checked)
+books_missing=()   # handed over (or `open` failed) but never showed up
+books_pending=()
+if [ "$BOOKS_IMPORT" = "1" ] && [ "${#books_filed[@]}" -gt 0 ]; then
+  for b in "${books_filed[@]}"; do
+    [ -f "$b" ] && [ ! -L "$b" ] || continue
+    name="$(basename "$b")"
+    case "$(printf '%s' "${name##*.}" | tr 'A-Z' 'a-z')" in
+      pdf)
+        if books_lib_has "$b"; then
+          books_had+=("$name")
+        elif hand_to_books "$b"; then
+          books_pending+=("$b")
+        else
+          books_missing+=("$name")
+        fi ;;
+      epub|ibooks)
+        if hand_to_books "$b"; then books_sent+=("$name"); else books_missing+=("$name"); fi ;;
+      *) : ;;
+    esac
+  done
+  # Books has to launch and copy each file in; wait for every PDF to land.
+  deadline=$((SECONDS + BOOKS_WAIT))
+  while [ "${#books_pending[@]}" -gt 0 ]; do
+    still=()
+    for b in "${books_pending[@]}"; do
+      if books_lib_has "$b"; then books_added+=("$(basename "$b")"); else still+=("$b"); fi
+    done
+    books_pending=(${still[@]+"${still[@]}"})
+    { [ "${#books_pending[@]}" -eq 0 ] || [ "$SECONDS" -ge "$deadline" ]; } && break
+    sleep 2
+  done
+  for b in ${books_pending[@]+"${books_pending[@]}"}; do books_missing+=("$(basename "$b")"); done
+fi
+# Missing because Books' library couldn't even be read (macOS asks once whether
+# Clean Desktop may access other apps' data), rather than because Books didn't
+# take them?
+books_blind=0
+if [ "${#books_missing[@]}" -gt 0 ] && ! books_lib_readable; then books_blind=1; fi
 
 # --- report (numbers come from the filesystem, not from Claude) -------------
 echo "✅ Moved $moved of $n item(s) into $DEST"
@@ -270,18 +388,39 @@ if [ "$failed" -gt 0 ]; then
   echo "⚠️  $failed item(s) could NOT be moved and remain on your Desktop."
   echo "   Nothing was deleted or overwritten."
 fi
+if [ $(( ${#books_added[@]} + ${#books_had[@]} + ${#books_sent[@]} + ${#books_missing[@]} )) -gt 0 ]; then
+  echo
+  echo "📚 Apple Books"
+  for x in ${books_added[@]+"${books_added[@]}"}; do echo "   • added: $x"; done
+  for x in ${books_had[@]+"${books_had[@]}"}; do echo "   • already in Books, not added again: $x"; done
+  for x in ${books_sent[@]+"${books_sent[@]}"}; do echo "   • sent (an EPUB can't be checked): $x"; done
+  for x in ${books_missing[@]+"${books_missing[@]}"}; do echo "   ⚠️  not confirmed in Books: $x (still in $DEST/Books)"; done
+  if [ "$books_blind" = "1" ]; then
+    echo "   Couldn't read Apple Books' library to check. If macOS asked whether"
+    echo "   \"Clean Desktop\" may access data from other apps, allow it next time."
+  fi
+fi
 
 # --- audit log --------------------------------------------------------------
 {
   echo "===== $(date '+%Y-%m-%d %H:%M:%S') ====="
   echo "Moved $moved of $n item(s) into $DEST"
   [ "$failed" -gt 0 ] && echo "  $failed could not be moved (left on Desktop)"
+  for x in ${books_added[@]+"${books_added[@]}"}; do echo "  Added to Apple Books: $x"; done
+  for x in ${books_had[@]+"${books_had[@]}"}; do echo "  Already in Apple Books: $x"; done
+  for x in ${books_sent[@]+"${books_sent[@]}"}; do echo "  Sent to Apple Books (EPUB, unchecked): $x"; done
+  for x in ${books_missing[@]+"${books_missing[@]}"}; do echo "  Not confirmed in Apple Books (filed in Books/): $x"; done
   echo
 } >> "$LOG" 2>/dev/null || true
 
+books_note=""
+[ "${#books_added[@]}" -gt 0 ] && books_note="$books_note Added ${#books_added[@]} book(s) to Apple Books."
+[ "${#books_sent[@]}" -gt 0 ] && books_note="$books_note Sent ${#books_sent[@]} e-book(s) to Apple Books."
+[ "${#books_missing[@]}" -gt 0 ] && books_note="$books_note ${#books_missing[@]} book(s) not confirmed in Apple Books — see .last-run.txt."
+
 if [ "$failed" -gt 0 ] || [ "$moved" -eq 0 ]; then
-  notify "Moved $moved item(s); $failed could not move."
+  notify "Moved $moved item(s); $failed could not move.$books_note"
   exit 1
 fi
-notify "Cleaned up $moved item(s) into $DEST_SHOW."
+notify "Cleaned up $moved item(s) into $DEST_SHOW.$books_note"
 exit 0
