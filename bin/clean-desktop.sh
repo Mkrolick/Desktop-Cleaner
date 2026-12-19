@@ -74,10 +74,11 @@ DEST_SHOW="${DEST#"$HOME"/}"
 # The only bucket names Claude may choose; anything else is treated as Misc.
 VALID_BUCKETS="Screenshots Images Books PDFs Documents Spreadsheets Presentations Archives Installers Audio Video Code Folders Misc"
 
-# Apple Books. Its library is a folder in iCloud Drive when Books syncs through
-# it (the default), or in its container on this Mac when it doesn't; one folder
-# per line. iCloud Drive comes first so a book that is there is found without
-# reading Books' container, which macOS guards separately.
+# Apple Books keeps its library in one folder: in iCloud Drive when Books syncs
+# through it (the default), or in its container on this Mac when it doesn't.
+# One folder per line, in that order. The first folder that holds any book is
+# taken to be the library and the ones after it are not searched, so on a Mac
+# that syncs, Books' container (which macOS guards separately) is never read.
 BOOKS_IMPORT="${DESKTOP_CLEANER_BOOKS_IMPORT:-1}"
 BOOKS_OPEN="${DESKTOP_CLEANER_BOOKS_OPEN:-}"
 BOOKS_WAIT="${DESKTOP_CLEANER_BOOKS_WAIT:-90}"
@@ -111,13 +112,33 @@ pdf_hint() { # "   [pdf: 160 pages, title "…"]" from Spotlight; nothing if it 
   return 0
 }
 
+books_libs_active() { # the library folders to search, one per line: each one in
+  #                     BOOKS_LIBS that exists, up to the first that holds a book
+  local lib
+  while IFS= read -r lib; do
+    { [ -n "$lib" ] && [ -d "$lib" ]; } || continue
+    printf '%s\n' "$lib"
+    [ -n "$(find "$lib" -type f ! -name '.*' -print -quit 2>/dev/null)" ] && return 0
+  done <<< "$BOOKS_LIBS"
+  return 0
+}
+
+is_pdf_file() { # a regular file, not a link, ending in .pdf in any case
+  { [ -f "$1" ] && [ ! -L "$1" ]; } || return 1
+  case "$(printf '%s' "${1##*.}" | tr 'A-Z' 'a-z')" in pdf) return 0 ;; esac
+  return 1
+}
+
 books_lib_has() { # books_lib_has FILE [NAME]: 0 if a byte-identical copy of FILE
   #                 is in an Apple Books library. NAME is what FILE was called on
   #                 the Desktop, if filing it gave it a free name like "X 2.pdf".
   local size lib cand flags cname
   size="$(stat -f %z "$1" 2>/dev/null)" || return 1
   while IFS= read -r lib; do
-    { [ -n "$lib" ] && [ -d "$lib" ]; } || continue
+    # Before macOS 14, a book iCloud evicted from this Mac was a hidden
+    # ".NAME.icloud" stub in its place.
+    [ -e "$lib/.$(basename "$1").icloud" ] && return 0
+    [ -n "${2:-}" ] && [ -e "$lib/.$2.icloud" ] && return 0
     while IFS= read -r -d '' cand; do
       # A book iCloud has evicted from this Mac (SF_DATALESS) would be
       # downloaded just to compare it; a same-size one under either of the
@@ -130,7 +151,20 @@ books_lib_has() { # books_lib_has FILE [NAME]: 0 if a byte-identical copy of FIL
       fi
       cmp -s "$1" "$cand" && return 0
     done < <(find "$lib" -type f -size "${size}c" -print0 2>/dev/null)
-  done <<< "$BOOKS_LIBS"
+  done < <(books_libs_active)
+  return 1
+}
+
+twin_in_lib() { # twin_in_lib I: 0 if another PDF filed this run that is already
+  #               in Books is byte-identical to books_filed[I]
+  local k=0
+  while [ "$k" -lt "${#books_filed[@]}" ]; do
+    if [ "$k" -ne "$1" ] && [ "${inlib[$k]}" = 1 ] &&
+       cmp -s "${books_filed[$1]}" "${books_filed[$k]}"; then
+      return 0
+    fi
+    k=$((k + 1))
+  done
   return 1
 }
 
@@ -142,12 +176,12 @@ same_as_handed() { # 0 if $1 is byte-identical to a PDF already handed over this
   return 1
 }
 
-books_lib_readable() { # 0 if at least one Apple Books library folder can be listed
+books_lib_readable() { # 0 unless a library folder that has to be searched can't be listed
   local lib
   while IFS= read -r lib; do
-    [ -n "$lib" ] && ls "$lib" >/dev/null 2>&1 && return 0
-  done <<< "$BOOKS_LIBS"
-  return 1
+    ls "$lib" >/dev/null 2>&1 || return 1
+  done < <(books_libs_active)
+  return 0
 }
 
 hand_to_books() { # give one file to Apple Books; it imports a copy
@@ -368,16 +402,29 @@ books_sent=()      # EPUB/iBooks files handed over (can't be checked)
 books_missing=()   # handed over (or `open` failed) but never showed up
 books_pending=()
 if [ "$BOOKS_IMPORT" = "1" ] && [ "${#books_filed[@]}" -gt 0 ]; then
+  # First find the PDFs that are in Books already. A PDF also counts when a
+  # byte-identical one filed in this run does: a copy iCloud has evicted only
+  # matches by name, and a second download ("X (1).pdf") has another name.
+  inlib=()
+  j=0
+  while [ "$j" -lt "${#books_filed[@]}" ]; do
+    inlib[$j]=0
+    if is_pdf_file "${books_filed[$j]}" &&
+       books_lib_has "${books_filed[$j]}" "${books_from[$j]}"; then
+      inlib[$j]=1
+    fi
+    j=$((j + 1))
+  done
   j=0
   while [ "$j" -lt "${#books_filed[@]}" ]; do
     b="${books_filed[$j]}"
-    from="${books_from[$j]}"
+    cur=$j
     j=$((j + 1))
     [ -f "$b" ] && [ ! -L "$b" ] || continue
     name="$(basename "$b")"
     case "$(printf '%s' "${name##*.}" | tr 'A-Z' 'a-z')" in
       pdf)
-        if books_lib_has "$b" "$from"; then
+        if [ "${inlib[$cur]}" = 1 ] || twin_in_lib "$cur"; then
           books_had+=("$name")
         elif same_as_handed "$b"; then
           books_twin+=("$name")
@@ -405,8 +452,8 @@ if [ "$BOOKS_IMPORT" = "1" ] && [ "${#books_filed[@]}" -gt 0 ]; then
   for b in ${books_pending[@]+"${books_pending[@]}"}; do books_missing+=("$(basename "$b")"); done
 fi
 # Missing because Books' library couldn't even be read (macOS asks once whether
-# Clean Desktop may access other apps' data), rather than because Books didn't
-# take them?
+# Clean Desktop may access iCloud Drive or other apps' data, and remembers a
+# no), rather than because Books didn't take them?
 books_blind=0
 if [ "${#books_missing[@]}" -gt 0 ] && ! books_lib_readable; then books_blind=1; fi
 
@@ -432,8 +479,8 @@ if [ $(( ${#books_added[@]} + ${#books_had[@]} + ${#books_twin[@]} + ${#books_se
   for x in ${books_sent[@]+"${books_sent[@]}"}; do echo "   • sent (an EPUB can't be checked): $x"; done
   for x in ${books_missing[@]+"${books_missing[@]}"}; do echo "   ⚠️  not confirmed in Books: $x (still in $DEST/Books)"; done
   if [ "$books_blind" = "1" ]; then
-    echo "   Couldn't read Apple Books' library to check. If macOS asked whether"
-    echo "   \"Clean Desktop\" may access data from other apps, allow it next time."
+    echo "   Couldn't read Apple Books' library to check. To allow it, turn on"
+    echo "   \"Clean Desktop\" in System Settings ▸ Privacy & Security ▸ Full Disk Access."
   fi
 fi
 

@@ -229,6 +229,27 @@ check "filed under a free name" [ -f "$CASE/dest/Books/evicted-dune-book 2.pdf" 
 check "matched by its Desktop name: not handed over" [ ! -s "$CASE/calls" ]
 check "report: already there" grep -qF "already in Books, not added again: evicted-dune-book 2.pdf" "$CASE/out"
 
+# --- an evicted copy in Books, and a second download of it on the Desktop ----
+# "evicted-twin-book (1).pdf" is the same file under another name. It sorts
+# first, and only its twin's name matches the evicted copy.
+new_case evicted-twin
+printf 'pdf book W' > "$CASE/src/evicted-twin-book.pdf"
+printf 'pdf book W' > "$CASE/src/evicted-twin-book (1).pdf"
+printf 'not here!!' > "$CASE/lib/evicted-twin-book.pdf"
+clean
+check "no shell errors" no_shell_errors
+check "neither copy handed over" [ ! -s "$CASE/calls" ]
+check "report: both already there" [ "$(grep -c "already in Books, not added again: evicted-twin-book" "$CASE/out")" = 2 ]
+
+# --- before macOS 14 an evicted copy was a hidden ".NAME.icloud" stub --------
+new_case icloud-stub
+printf 'pdf book S' > "$CASE/src/stub-book.pdf"
+printf 'stub' > "$CASE/lib/.stub-book.pdf.icloud"
+clean
+check "no shell errors" no_shell_errors
+check "stub counts as already there: not handed over" [ ! -s "$CASE/calls" ]
+check "report: already there" grep -qF "already in Books, not added again: stub-book.pdf" "$CASE/out"
+
 # --- a wait setting with a leading zero is decimal, not bad octal ------------
 new_case wait-08
 printf 'pdf book A' > "$CASE/src/a-book.pdf"
@@ -270,13 +291,48 @@ check "doesn't wait when open fails" [ $((SECONDS - start)) -lt 15 ]
 check "still filed" [ -f "$CASE/dest/Books/a-book.pdf" ]
 check "report: not confirmed" grep -qF "not confirmed in Books: a-book.pdf" "$CASE/out"
 
-# --- Books' library can't be read --------------------------------------------
-new_case blind
+# --- no Books library folder at all (Books never used) -----------------------
+new_case nolibrary
 printf 'pdf book A' > "$CASE/src/a-book.pdf"
 clean DESKTOP_CLEANER_BOOKS_LIBS="$CASE/no-such-folder" DESKTOP_CLEANER_BOOKS_WAIT=2
+check "no shell errors" no_shell_errors
 check "handed over" grep -qF "$CASE/dest/Books/a-book.pdf" "$CASE/calls"
 check "report: not confirmed" grep -qF "not confirmed in Books: a-book.pdf" "$CASE/out"
+check "report doesn't blame access" not grep -q "Couldn't read Apple Books' library" "$CASE/out"
+
+# --- iCloud holds Books' library: its container is left alone ----------------
+# The container has an identical copy, but once the iCloud folder holds a book
+# it is the library, so the container isn't searched and the book is added.
+new_case icloud-active
+mkdir -p "$CASE/icloud" "$CASE/container"
+printf 'other book' > "$CASE/icloud/someone-else.pdf"
+printf 'pdf book A' > "$CASE/src/a-book.pdf"
+printf 'pdf book A' > "$CASE/container/stale-copy.pdf"
+clean DESKTOP_CLEANER_BOOKS_LIBS="$CASE/icloud"$'\n'"$CASE/container" FAKE_BOOKS_LIB="$CASE/icloud"
+check "no shell errors" no_shell_errors
+check "container not searched: handed over" grep -qxF "$CASE/dest/Books/a-book.pdf" "$CASE/calls"
+check "report: added" grep -qF "added: a-book.pdf" "$CASE/out"
+
+# --- an empty iCloud folder: Books' container is the library -----------------
+new_case container-active
+mkdir -p "$CASE/icloud" "$CASE/container"
+printf 'pdf book A' > "$CASE/src/a-book.pdf"
+printf 'pdf book A' > "$CASE/container/stored-copy.pdf"
+clean DESKTOP_CLEANER_BOOKS_LIBS="$CASE/icloud"$'\n'"$CASE/container"
+check "no shell errors" no_shell_errors
+check "found in the container: not handed over" [ ! -s "$CASE/calls" ]
+check "report: already there" grep -qF "already in Books, not added again: a-book.pdf" "$CASE/out"
+
+# --- the container can't be read, and iCloud holds no books ------------------
+new_case container-locked
+mkdir -p "$CASE/icloud" "$CASE/container"
+printf 'pdf book A' > "$CASE/src/a-book.pdf"
+chmod 000 "$CASE/container"
+clean DESKTOP_CLEANER_BOOKS_LIBS="$CASE/icloud"$'\n'"$CASE/container" FAKE_BOOKS_LIB="$CASE/container" DESKTOP_CLEANER_BOOKS_WAIT=2
+chmod 755 "$CASE/container"
+check "report: not confirmed" grep -qF "not confirmed in Books: a-book.pdf" "$CASE/out"
 check "report: explains the access problem" grep -qF "Couldn't read Apple Books' library" "$CASE/out"
+check "report: says how to allow it" grep -qF "Full Disk Access" "$CASE/out"
 
 # --- Books' library is there but macOS won't let us read it ------------------
 new_case locked

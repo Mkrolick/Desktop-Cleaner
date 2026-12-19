@@ -137,9 +137,10 @@ copy, so the filed one stays where it is.
   `Books/`.
 - A PDF that is **already in Books** (say you copied it back to the Desktop to
   read) is filed but not added again. So is the second of two identical PDFs
-  in the same run. If iCloud has evicted Books' copy from this Mac, a file
-  with the same name and size counts as a match, so nothing is downloaded
-  just to compare it.
+  in the same run. If iCloud has evicted Books' copy from this Mac (before
+  macOS 14, a hidden `.NAME.icloud` stub), a file with the same name and size
+  counts as a match, so nothing is downloaded just to compare it; any
+  identical file filed with it counts too, whatever it is called.
 - Books unpacks an EPUB when it imports it, so an EPUB can't be matched to its
   copy. It is reported as **sent**, not added.
 - mobi, azw3, djvu and other formats Books can't open are only filed.
@@ -174,9 +175,11 @@ Privacy & Security ▸ Files & Folders** (or **Full Disk Access**) and enable
 The first time it files a book, macOS may also ask whether **"Clean Desktop"**
 can access files in iCloud Drive or data from other apps. That is the check of
 Apple Books' library, which lives in iCloud Drive when Books syncs and in Books'
-own container when it doesn't. Without that access, books are still handed to
-Books, but the cleaner can't confirm they arrived, so it reports them as not
-confirmed.
+own container when it doesn't. Once the iCloud folder holds a book, the
+container isn't read at all. If you say no, books are still handed to Books,
+but the cleaner can't confirm they arrived and reports them as not confirmed.
+macOS doesn't ask again after a no; to allow it later, turn on **Clean
+Desktop** in **System Settings ▸ Privacy & Security ▸ Full Disk Access**.
 
 ## Customizing
 
