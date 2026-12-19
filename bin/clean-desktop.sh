@@ -81,7 +81,8 @@ VALID_BUCKETS="Screenshots Images Books PDFs Documents Spreadsheets Presentation
 BOOKS_IMPORT="${DESKTOP_CLEANER_BOOKS_IMPORT:-1}"
 BOOKS_OPEN="${DESKTOP_CLEANER_BOOKS_OPEN:-}"
 BOOKS_WAIT="${DESKTOP_CLEANER_BOOKS_WAIT:-90}"
-case "$BOOKS_WAIT" in ''|*[!0-9]*) BOOKS_WAIT=90 ;; esac
+# 10#: a leading zero would otherwise make bash read "08" as bad octal.
+case "$BOOKS_WAIT" in ''|*[!0-9]*) BOOKS_WAIT=90 ;; *) BOOKS_WAIT=$((10#$BOOKS_WAIT)) ;; esac
 BOOKS_LIBS="${DESKTOP_CLEANER_BOOKS_LIBS:-$HOME/Library/Mobile Documents/iCloud~com~apple~iBooks/Documents
 $HOME/Library/Containers/com.apple.BKAgentService/Data/Documents/iBooks/Books}"
 
@@ -110,17 +111,21 @@ pdf_hint() { # "   [pdf: 160 pages, title "…"]" from Spotlight; nothing if it 
   return 0
 }
 
-books_lib_has() { # 0 if a byte-identical copy of $1 is in an Apple Books library
-  local size lib cand flags
+books_lib_has() { # books_lib_has FILE [NAME]: 0 if a byte-identical copy of FILE
+  #                 is in an Apple Books library. NAME is what FILE was called on
+  #                 the Desktop, if filing it gave it a free name like "X 2.pdf".
+  local size lib cand flags cname
   size="$(stat -f %z "$1" 2>/dev/null)" || return 1
   while IFS= read -r lib; do
     { [ -n "$lib" ] && [ -d "$lib" ]; } || continue
     while IFS= read -r -d '' cand; do
       # A book iCloud has evicted from this Mac (SF_DATALESS) would be
-      # downloaded just to compare it; a same-name, same-size one is a match.
+      # downloaded just to compare it; a same-size one under either of the
+      # file's names is a match.
       flags="$(stat -f %f "$cand" 2>/dev/null)"
       if [ -n "$flags" ] && [ $(( flags & 0x40000000 )) -ne 0 ]; then
-        [ "$(basename "$cand")" = "$(basename "$1")" ] && return 0
+        cname="$(basename "$cand")"
+        { [ "$cname" = "$(basename "$1")" ] || [ "$cname" = "${2:-}" ]; } && return 0
         continue
       fi
       cmp -s "$1" "$cand" && return 0
@@ -313,7 +318,8 @@ done
 moved=0
 failed=0
 moved_buckets=""
-books_filed=()   # where each item filed under Books/ ended up
+books_filed=()   # where each item filed under Books/ ended up…
+books_from=()    # …and what it was called on the Desktop
 i=0
 while [ "$i" -lt "$n" ]; do
   base="${names[$i]}"
@@ -338,7 +344,10 @@ while [ "$i" -lt "$n" ]; do
   if { [ ! -e "$src_path" ] && [ ! -L "$src_path" ]; } && { [ -e "$target" ] || [ -L "$target" ]; }; then
     moved=$((moved + 1))
     moved_buckets="$moved_buckets $bkt"
-    [ "$bkt" = "Books" ] && books_filed+=("$target")
+    if [ "$bkt" = "Books" ]; then
+      books_filed+=("$target")
+      books_from+=("$base")
+    fi
   else
     failed=$((failed + 1))
   fi
@@ -359,12 +368,16 @@ books_sent=()      # EPUB/iBooks files handed over (can't be checked)
 books_missing=()   # handed over (or `open` failed) but never showed up
 books_pending=()
 if [ "$BOOKS_IMPORT" = "1" ] && [ "${#books_filed[@]}" -gt 0 ]; then
-  for b in "${books_filed[@]}"; do
+  j=0
+  while [ "$j" -lt "${#books_filed[@]}" ]; do
+    b="${books_filed[$j]}"
+    from="${books_from[$j]}"
+    j=$((j + 1))
     [ -f "$b" ] && [ ! -L "$b" ] || continue
     name="$(basename "$b")"
     case "$(printf '%s' "${name##*.}" | tr 'A-Z' 'a-z')" in
       pdf)
-        if books_lib_has "$b"; then
+        if books_lib_has "$b" "$from"; then
           books_had+=("$name")
         elif same_as_handed "$b"; then
           books_twin+=("$name")

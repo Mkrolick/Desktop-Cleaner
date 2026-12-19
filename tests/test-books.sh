@@ -175,7 +175,8 @@ printf 'pdf book T' > "$CASE/src/twin-book.pdf"
 printf 'pdf book T' > "$CASE/src/twin-book copy.pdf"
 clean FAKE_BOOKS_DELAY=1
 check "no shell errors" no_shell_errors
-check "both filed" [ -f "$CASE/dest/Books/twin-book.pdf" ] && [ -f "$CASE/dest/Books/twin-book copy.pdf" ]
+check "first twin filed" [ -f "$CASE/dest/Books/twin-book.pdf" ]
+check "second twin filed" [ -f "$CASE/dest/Books/twin-book copy.pdf" ]
 check "handed over once" [ "$(wc -l < "$CASE/calls" | tr -d ' ')" = 1 ]
 check "report: one added" [ "$(grep -c "added: twin-book" "$CASE/out")" = 1 ]
 check "report: the other not added twice" grep -qF "same file as another book here, not added twice: twin-book" "$CASE/out"
@@ -214,6 +215,31 @@ check "no shell errors" no_shell_errors
 check "evicted copy counts as already there" grep -qF "already in Books, not added again: evicted-book.pdf" "$CASE/out"
 check "evicted copy: not handed over" not grep -q "evicted-book" "$CASE/calls"
 check "evicted file with another name is no match" grep -qF "added: plain-book.pdf" "$CASE/out"
+
+# --- an evicted copy, and the Desktop copy gets a free name when filed -------
+# Filing "evicted-dune-book.pdf" again makes it "evicted-dune-book 2.pdf";
+# the evicted copy in Books still carries the first name.
+new_case evicted-renamed
+printf 'pdf book D' > "$CASE/src/evicted-dune-book.pdf"
+mkdir -p "$CASE/dest/Books"
+printf 'filed the first time' > "$CASE/dest/Books/evicted-dune-book.pdf"
+printf 'not here!!' > "$CASE/lib/evicted-dune-book.pdf"
+clean
+check "filed under a free name" [ -f "$CASE/dest/Books/evicted-dune-book 2.pdf" ]
+check "matched by its Desktop name: not handed over" [ ! -s "$CASE/calls" ]
+check "report: already there" grep -qF "already in Books, not added again: evicted-dune-book 2.pdf" "$CASE/out"
+
+# --- a wait setting with a leading zero is decimal, not bad octal ------------
+new_case wait-08
+printf 'pdf book A' > "$CASE/src/a-book.pdf"
+start=$SECONDS
+clean FAKE_BOOKS_MODE=ignore DESKTOP_CLEANER_BOOKS_WAIT=08
+check "no shell errors" no_shell_errors
+check "no arithmetic error" not grep -q "value too great for base" "$CASE/out"
+check "runs to the end" grep -qF "not confirmed in Books: a-book.pdf" "$CASE/out"
+took=$((SECONDS - start))
+check "waits about 8 s" [ "$took" -ge 7 ]
+check "…and not much longer" [ "$took" -lt 20 ]
 
 # --- a different book of the same size is not a match ------------------------
 new_case lookalike
