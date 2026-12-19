@@ -97,9 +97,13 @@ notify() { # best-effort macOS notification (survives an auto-closed window)
 
 pdf_hint() { # "   [pdf: 160 pages, title "…"]" from Spotlight; nothing if it has no data
   command -v mdls >/dev/null 2>&1 || return 0
-  local pages title info=""
+  local base pages title info=""
+  base="$(basename "$1")"
   pages="$(mdls -raw -nullMarker '' -name kMDItemNumberOfPages "$1" 2>/dev/null | tr -cd '0-9')"
-  title="$(mdls -raw -nullMarker '' -name kMDItemTitle "$1" 2>/dev/null | tr '\n\t\r' '   ' | cut -c1-100)"
+  title="$(mdls -raw -nullMarker '' -name kMDItemTitle "$1" 2>/dev/null)"
+  # For a file Spotlight hasn't indexed yet, the "title" is just the file name.
+  case "$title" in "$base"|"${base%.*}") title="" ;; esac
+  title="$(printf '%s' "$title" | tr '\n\t\r' '   ' | cut -c1-100)"
   [ -n "$pages" ] && info="$pages pages"
   [ -n "$title" ] && info="${info:+$info, }title \"$title\""
   [ -n "$info" ] && printf '   [pdf: %s]' "$info"
@@ -107,14 +111,29 @@ pdf_hint() { # "   [pdf: 160 pages, title "…"]" from Spotlight; nothing if it 
 }
 
 books_lib_has() { # 0 if a byte-identical copy of $1 is in an Apple Books library
-  local size lib cand
+  local size lib cand flags
   size="$(stat -f %z "$1" 2>/dev/null)" || return 1
   while IFS= read -r lib; do
     { [ -n "$lib" ] && [ -d "$lib" ]; } || continue
     while IFS= read -r -d '' cand; do
+      # A book iCloud has evicted from this Mac (SF_DATALESS) would be
+      # downloaded just to compare it; a same-name, same-size one is a match.
+      flags="$(stat -f %f "$cand" 2>/dev/null)"
+      if [ -n "$flags" ] && [ $(( flags & 0x40000000 )) -ne 0 ]; then
+        [ "$(basename "$cand")" = "$(basename "$1")" ] && return 0
+        continue
+      fi
       cmp -s "$1" "$cand" && return 0
     done < <(find "$lib" -type f -size "${size}c" -print0 2>/dev/null)
   done <<< "$BOOKS_LIBS"
+  return 1
+}
+
+same_as_handed() { # 0 if $1 is byte-identical to a PDF already handed over this run
+  local p
+  for p in ${books_pending[@]+"${books_pending[@]}"}; do
+    cmp -s "$1" "$p" && return 0
+  done
   return 1
 }
 
@@ -335,6 +354,7 @@ done
 # are only filed.
 books_added=()     # PDFs now in Apple Books
 books_had=()       # PDFs that were already there, so not handed over again
+books_twin=()      # PDFs identical to another one handed over in this run
 books_sent=()      # EPUB/iBooks files handed over (can't be checked)
 books_missing=()   # handed over (or `open` failed) but never showed up
 books_pending=()
@@ -346,6 +366,8 @@ if [ "$BOOKS_IMPORT" = "1" ] && [ "${#books_filed[@]}" -gt 0 ]; then
       pdf)
         if books_lib_has "$b"; then
           books_had+=("$name")
+        elif same_as_handed "$b"; then
+          books_twin+=("$name")
         elif hand_to_books "$b"; then
           books_pending+=("$b")
         else
@@ -388,11 +410,12 @@ if [ "$failed" -gt 0 ]; then
   echo "⚠️  $failed item(s) could NOT be moved and remain on your Desktop."
   echo "   Nothing was deleted or overwritten."
 fi
-if [ $(( ${#books_added[@]} + ${#books_had[@]} + ${#books_sent[@]} + ${#books_missing[@]} )) -gt 0 ]; then
+if [ $(( ${#books_added[@]} + ${#books_had[@]} + ${#books_twin[@]} + ${#books_sent[@]} + ${#books_missing[@]} )) -gt 0 ]; then
   echo
   echo "📚 Apple Books"
   for x in ${books_added[@]+"${books_added[@]}"}; do echo "   • added: $x"; done
   for x in ${books_had[@]+"${books_had[@]}"}; do echo "   • already in Books, not added again: $x"; done
+  for x in ${books_twin[@]+"${books_twin[@]}"}; do echo "   • same file as another book here, not added twice: $x"; done
   for x in ${books_sent[@]+"${books_sent[@]}"}; do echo "   • sent (an EPUB can't be checked): $x"; done
   for x in ${books_missing[@]+"${books_missing[@]}"}; do echo "   ⚠️  not confirmed in Books: $x (still in $DEST/Books)"; done
   if [ "$books_blind" = "1" ]; then
@@ -408,6 +431,7 @@ fi
   [ "$failed" -gt 0 ] && echo "  $failed could not be moved (left on Desktop)"
   for x in ${books_added[@]+"${books_added[@]}"}; do echo "  Added to Apple Books: $x"; done
   for x in ${books_had[@]+"${books_had[@]}"}; do echo "  Already in Apple Books: $x"; done
+  for x in ${books_twin[@]+"${books_twin[@]}"}; do echo "  Not added twice (same file as another book in this run): $x"; done
   for x in ${books_sent[@]+"${books_sent[@]}"}; do echo "  Sent to Apple Books (EPUB, unchecked): $x"; done
   for x in ${books_missing[@]+"${books_missing[@]}"}; do echo "  Not confirmed in Apple Books (filed in Books/): $x"; done
   echo

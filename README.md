@@ -136,7 +136,10 @@ copy, so the filed one stays where it is.
   reported in the notification and in `.last-run.txt`, and it stays in
   `Books/`.
 - A PDF that is **already in Books** (say you copied it back to the Desktop to
-  read) is filed but not added again.
+  read) is filed but not added again. So is the second of two identical PDFs
+  in the same run. If iCloud has evicted Books' copy from this Mac, a file
+  with the same name and size counts as a match, so nothing is downloaded
+  just to compare it.
 - Books unpacks an EPUB when it imports it, so an EPUB can't be matched to its
   copy. It is reported as **sent**, not added.
 - mobi, azw3, djvu and other formats Books can't open are only filed.

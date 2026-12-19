@@ -52,6 +52,33 @@ esac
 exit 0
 EOF
 
+# Stand-in for Spotlight's mdls. A name containing "indexed" has a page count
+# and a real title; anything else gets what Spotlight gives a file it hasn't
+# indexed yet: no page count, and the file name as its title.
+cat > "$STUBS/mdls" <<'EOF'
+#!/bin/bash
+attr=""; prev=""; file=""
+for a in "$@"; do [ "$prev" = "-name" ] && attr="$a"; prev="$a"; file="$a"; done
+base="$(basename "$file")"
+case "$base:$attr" in
+  *indexed*:kMDItemNumberOfPages) printf '160' ;;
+  *indexed*:kMDItemTitle) printf 'A Real Title' ;;
+  *:kMDItemTitle) printf '%s' "$base" ;;
+esac
+EOF
+
+# Stand-in for stat that reports the dataless flag (a file iCloud has evicted
+# from this Mac) for names containing "evicted"; everything else goes to the
+# real stat.
+cat > "$STUBS/stat" <<'EOF'
+#!/bin/bash
+last=""; for a in "$@"; do last="$a"; done
+if [ "${1:-}" = "-f" ] && [ "${2:-}" = "%f" ]; then
+  case "$(basename "$last")" in *evicted*) echo 1073741824; exit 0 ;; esac
+fi
+exec /usr/bin/stat "$@"
+EOF
+
 # Silent osascript: keep the notification text (the last argument).
 cat > "$STUBS/osascript" <<'EOF'
 #!/bin/bash
@@ -99,6 +126,7 @@ new_case mixed
 printf 'pdf book A' > "$CASE/src/a-book.pdf"
 printf 'pdf book Q' > "$CASE/src/My Book (2nd ed).pdf"
 printf 'homework' > "$CASE/src/homework.pdf"
+printf 'pdf book I' > "$CASE/src/indexed-book.pdf"
 printf 'epub' > "$CASE/src/novel-book.epub"
 printf 'mobi' > "$CASE/src/old-book.mobi"
 printf 'notes' > "$CASE/src/notes.txt"
@@ -120,9 +148,46 @@ check "report: added (spaces)" grep -qF "added: My Book (2nd ed).pdf" "$CASE/out
 check "report: EPUB sent" grep -qF "sent (an EPUB can't be checked): novel-book.epub" "$CASE/out"
 check "log: added" grep -qF "Added to Apple Books: a-book.pdf" "$CASE/dest/.cleanup-log.txt"
 check "log: EPUB sent" grep -qF "Sent to Apple Books (EPUB, unchecked): novel-book.epub" "$CASE/dest/.cleanup-log.txt"
-check "notification: added" grep -qF "Added 2 book(s) to Apple Books." "$CASE/notes"
+check "notification: added" grep -qF "Added 3 book(s) to Apple Books." "$CASE/notes"
 check "notification: sent" grep -qF "Sent 1 e-book(s) to Apple Books." "$CASE/notes"
-check "manifest lists the items" grep -qF "a-book.pdf" "$CASE/prompt"
+check "hint: page count and real title" grep -qE '^[0-9]+\. indexed-book\.pdf   \[pdf: 160 pages, title "A Real Title"\]$' "$CASE/prompt"
+check "hint: no fake title from the file name" grep -qE '^[0-9]+\. a-book\.pdf$' "$CASE/prompt"
+check "hint: none for a non-pdf" grep -qE '^[0-9]+\. novel-book\.epub$' "$CASE/prompt"
+
+# --- extension case, and a name that's taken in Books/ -----------------------
+new_case names
+printf 'pdf book L' > "$CASE/src/LOUD-BOOK.PDF"
+printf 'pdf book A' > "$CASE/src/a-book.pdf"
+mkdir -p "$CASE/dest/Books"
+printf 'an older edition' > "$CASE/dest/Books/a-book.pdf"
+clean
+check "no shell errors" no_shell_errors
+check "upper-case .PDF handed over" grep -qxF "$CASE/dest/Books/LOUD-BOOK.PDF" "$CASE/calls"
+check "report: upper-case .PDF added" grep -qF "added: LOUD-BOOK.PDF" "$CASE/out"
+check "colliding book filed under a free name" [ -f "$CASE/dest/Books/a-book 2.pdf" ]
+check "the book already in Books/ is untouched" grep -qxF "an older edition" "$CASE/dest/Books/a-book.pdf"
+check "colliding book handed over under its new name" grep -qxF "$CASE/dest/Books/a-book 2.pdf" "$CASE/calls"
+check "report: colliding book added" grep -qF "added: a-book 2.pdf" "$CASE/out"
+
+# --- two identical book PDFs in one run --------------------------------------
+new_case twins
+printf 'pdf book T' > "$CASE/src/twin-book.pdf"
+printf 'pdf book T' > "$CASE/src/twin-book copy.pdf"
+clean FAKE_BOOKS_DELAY=1
+check "no shell errors" no_shell_errors
+check "both filed" [ -f "$CASE/dest/Books/twin-book.pdf" ] && [ -f "$CASE/dest/Books/twin-book copy.pdf" ]
+check "handed over once" [ "$(wc -l < "$CASE/calls" | tr -d ' ')" = 1 ]
+check "report: one added" [ "$(grep -c "added: twin-book" "$CASE/out")" = 1 ]
+check "report: the other not added twice" grep -qF "same file as another book here, not added twice: twin-book" "$CASE/out"
+
+# --- a folder Claude puts in Books -------------------------------------------
+new_case folder
+mkdir -p "$CASE/src/comic-books"
+printf 'pdf book C' > "$CASE/src/comic-books/vol1.pdf"
+clean
+check "folder filed under Books/" [ -f "$CASE/dest/Books/comic-books/vol1.pdf" ]
+check "folder not handed over" [ ! -s "$CASE/calls" ]
+check "no Apple Books section" not grep -q "Apple Books" "$CASE/out"
 
 # --- the same book is already in Apple Books ---------------------------------
 new_case already
@@ -135,6 +200,20 @@ check "not handed over again" not grep -q "a-book" "$CASE/calls"
 check "report: already there" grep -qF "already in Books, not added again: a-book.pdf" "$CASE/out"
 check "log: already there" grep -qF "Already in Apple Books: a-book.pdf" "$CASE/dest/.cleanup-log.txt"
 check "notification says nothing about Books" not grep -q "Books" "$CASE/notes"
+
+# --- the copy in Books has been evicted from this Mac by iCloud --------------
+# Its bytes aren't here, so it is matched by name and size instead of being
+# downloaded for cmp. An evicted file with another name is not a match.
+new_case evicted
+printf 'pdf book E' > "$CASE/src/evicted-book.pdf"
+printf 'not here!!' > "$CASE/lib/evicted-book.pdf"
+printf 'pdf book P' > "$CASE/src/plain-book.pdf"
+printf 'not here!!' > "$CASE/lib/evicted-other.pdf"
+clean
+check "no shell errors" no_shell_errors
+check "evicted copy counts as already there" grep -qF "already in Books, not added again: evicted-book.pdf" "$CASE/out"
+check "evicted copy: not handed over" not grep -q "evicted-book" "$CASE/calls"
+check "evicted file with another name is no match" grep -qF "added: plain-book.pdf" "$CASE/out"
 
 # --- a different book of the same size is not a match ------------------------
 new_case lookalike
@@ -170,6 +249,16 @@ new_case blind
 printf 'pdf book A' > "$CASE/src/a-book.pdf"
 clean DESKTOP_CLEANER_BOOKS_LIBS="$CASE/no-such-folder" DESKTOP_CLEANER_BOOKS_WAIT=2
 check "handed over" grep -qF "$CASE/dest/Books/a-book.pdf" "$CASE/calls"
+check "report: not confirmed" grep -qF "not confirmed in Books: a-book.pdf" "$CASE/out"
+check "report: explains the access problem" grep -qF "Couldn't read Apple Books' library" "$CASE/out"
+
+# --- Books' library is there but macOS won't let us read it ------------------
+new_case locked
+printf 'pdf book A' > "$CASE/src/a-book.pdf"
+chmod 000 "$CASE/lib"
+clean DESKTOP_CLEANER_BOOKS_WAIT=2
+chmod 755 "$CASE/lib"
+check "still filed" [ -f "$CASE/dest/Books/a-book.pdf" ]
 check "report: not confirmed" grep -qF "not confirmed in Books: a-book.pdf" "$CASE/out"
 check "report: explains the access problem" grep -qF "Couldn't read Apple Books' library" "$CASE/out"
 
